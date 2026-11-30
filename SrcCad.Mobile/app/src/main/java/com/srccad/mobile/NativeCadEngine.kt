@@ -15,6 +15,8 @@ object NativeCadEngine {
     /** Interleaved XYZ + normal data (6 floats per vertex). */
     external fun nativeGetVertices(handle: Long): FloatArray
     external fun nativeGetIndices(handle: Long): IntArray
+    /** Per-vertex RGB values (3 floats per mesh vertex), empty when the source has no color metadata. */
+    external fun nativeGetVertexColors(handle: Long): FloatArray
     external fun nativeGetTriangleFaceIndices(handle: Long): IntArray
     /** xmin, ymin, zmin, xmax, ymax, zmax. */
     external fun nativeGetBounds(handle: Long): DoubleArray
