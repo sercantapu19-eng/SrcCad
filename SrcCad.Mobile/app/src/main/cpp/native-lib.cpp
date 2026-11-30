@@ -146,7 +146,7 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
             return loadError("OCCT STEP unit parameter xstep.cascade.unit is unavailable.");
         Handle(XCAFApp_Application) application = XCAFApp_Application::GetApplication();
         Handle(TDocStd_Document) xcafDocument;
-        application->NewDocument(TCollection_ExtendedString("BinXCAF"), xcafDocument);
+        application->NewDocument(TCollection_ExtendedString("MDTV-XCAF"), xcafDocument);
         if (xcafDocument.IsNull()) return loadError("XCAF belgesi oluşturulamadı.");
 
         STEPCAFControl_Reader reader;
@@ -194,9 +194,10 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
     TopTools_IndexedDataMapOfShapeListOfShape faceToSolids;
     TopExp::MapShapesAndAncestors(shape, TopAbs_FACE, TopAbs_SOLID, faceToSolids);
     Quantity_ColorRGBA rootColor(Quantity_Color(0.55, 0.68, 0.82, Quantity_TOC_RGB));
-    const bool hasRootColor = !colorTool.IsNull() &&
-        (colorTool->GetColor(shape, XCAFDoc_ColorSurf, rootColor) ||
-         colorTool->GetColor(shape, XCAFDoc_ColorGen, rootColor));
+    if (!colorTool.IsNull()) {
+        colorTool->GetColor(shape, XCAFDoc_ColorSurf, rootColor) ||
+        colorTool->GetColor(shape, XCAFDoc_ColorGen, rootColor);
+    }
 
     for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
         const TopoDS_Face face = TopoDS::Face(explorer.Current());
