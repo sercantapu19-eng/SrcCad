@@ -84,6 +84,9 @@ jobs:
               "lib/arm64-v8a/libsrccad_mobile.so",
               "lib/arm64-v8a/libc++_shared.so",
               "lib/arm64-v8a/libTKDESTEP.so",
+              "lib/arm64-v8a/libTKXCAF.so",
+              "lib/arm64-v8a/libTKCAF.so",
+              "lib/arm64-v8a/libTKCDF.so",
               "lib/arm64-v8a/libTKTopAlgo.so",
               "lib/arm64-v8a/libTKernel.so",
               "lib/arm64-v8a/libTKMath.so"
