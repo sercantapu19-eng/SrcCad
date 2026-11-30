@@ -386,6 +386,7 @@ class MainActivity : ComponentActivity() {
                     val vertices = NativeCadEngine.nativeGetVertices(nativeHandle)
                     val indices = NativeCadEngine.nativeGetIndices(nativeHandle)
                     val faceIds = NativeCadEngine.nativeGetTriangleFaceIndices(nativeHandle)
+                    val vertexColors = NativeCadEngine.nativeGetVertexColors(nativeHandle)
                     val bounds = NativeCadEngine.nativeGetBounds(nativeHandle)
                     if (vertices.isEmpty() || indices.isEmpty() || bounds.size != 6) {
                         throw IllegalStateException("Demo model görüntüleme ağı oluşturulamadı.")
@@ -398,7 +399,8 @@ class MainActivity : ComponentActivity() {
                         vertices,
                         indices,
                         bounds,
-                        faceIds
+                        faceIds,
+                        vertexColors
                     )
                 }
                 presentModel(result, enableMeasurement = false)
@@ -418,7 +420,7 @@ class MainActivity : ComponentActivity() {
         dxfDrawing = null
         currentImport?.delete()
         currentImport = result.file
-        viewer.submitMesh(result.vertices, result.indices, result.bounds, result.triangleFaceIds)
+        viewer.submitMesh(result.vertices, result.indices, result.bounds, result.triangleFaceIds, result.vertexColors)
         fileName = result.displayName
         modelSummary = if (result.faces > 0) result.faces.toString() + " yüzey • " + result.triangles + " üçgen"
             else "Ağ (mesh) modeli • " + result.triangles + " üçgen"
@@ -612,6 +614,7 @@ class MainActivity : ComponentActivity() {
                                 val vertices = NativeCadEngine.nativeGetVertices(nativeHandle)
                                 val indices = NativeCadEngine.nativeGetIndices(nativeHandle)
                                 val faceIds = NativeCadEngine.nativeGetTriangleFaceIndices(nativeHandle)
+                                val vertexColors = NativeCadEngine.nativeGetVertexColors(nativeHandle)
                                 val bounds = NativeCadEngine.nativeGetBounds(nativeHandle)
                                 if (vertices.isEmpty() || indices.isEmpty() || bounds.size != 6) {
                                     throw IllegalStateException("Geometri okundu ancak görüntülenebilir üçgen ağı üretilemedi.")
@@ -620,7 +623,7 @@ class MainActivity : ComponentActivity() {
                                     ImportResult(
                                         selectedName, destination,
                                         response.optInt("faces"), response.optInt("triangles"),
-                                        vertices, indices, bounds, faceIds
+                                        vertices, indices, bounds, faceIds, vertexColors
                                     ),
                                     null, true
                                 )
@@ -856,7 +859,8 @@ class MainActivity : ComponentActivity() {
         val vertices: FloatArray,
         val indices: IntArray,
         val bounds: DoubleArray,
-        val triangleFaceIds: IntArray
+        val triangleFaceIds: IntArray,
+        val vertexColors: FloatArray = FloatArray(0)
     )
 }
 
