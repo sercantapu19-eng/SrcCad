@@ -81,7 +81,7 @@ $cmakeArgs = @(
     "-DINSTALL_DIR_LAYOUT=Unix",
     "-DBUILD_LIBRARY_TYPE=Shared",
     "-DBUILD_CPP_STANDARD=C++17",
-    "-DBUILD_ADDITIONAL_TOOLKITS=TKDESTEP;TKMesh;TKTopAlgo",
+    "-DBUILD_ADDITIONAL_TOOLKITS=TKXCAF;TKDESTEP;TKMesh;TKTopAlgo",
     "-DBUILD_MODULE_FoundationClasses=OFF",
     "-DBUILD_MODULE_ModelingData=OFF",
     "-DBUILD_MODULE_ModelingAlgorithms=OFF",
@@ -116,8 +116,11 @@ if ($LASTEXITCODE -ne 0) { throw "OCCT install failed." }
 $stepHeader = Get-ChildItem $installDir -Filter "STEPControl_Reader.hxx" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
 $stepLibrary = Get-ChildItem $installDir -Filter "libTKDESTEP.so" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
 $topologyLibrary = Get-ChildItem $installDir -Filter "libTKTopAlgo.so" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $stepHeader -or -not $stepLibrary -or -not $topologyLibrary) {
-    throw "OCCT install validation failed: STEPControl_Reader.hxx, libTKDESTEP.so or libTKTopAlgo.so is missing. Inspect the build output/toolkit list."
+$xcafHeader = Get-ChildItem $installDir -Filter "STEPCAFControl_Reader.hxx" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+$colorToolHeader = Get-ChildItem $installDir -Filter "XCAFDoc_ColorTool.hxx" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+$xcafLibrary = Get-ChildItem $installDir -Filter "libTKXCAF.so" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $stepHeader -or -not $stepLibrary -or -not $topologyLibrary -or -not $xcafHeader -or -not $colorToolHeader -or -not $xcafLibrary) {
+    throw "OCCT install validation failed: STEP and XCAF reader/color headers plus libTKDESTEP.so, libTKTopAlgo.so and libTKXCAF.so are required."
 }
 
 Write-Host ""
