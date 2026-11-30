@@ -40,7 +40,6 @@
 #include <TopExp_Explorer.hxx>
 #include <TopExp.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
-#include <TopTools_ListIteratorOfListOfShape.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
@@ -216,7 +215,7 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
             if (hasFaceColor) faceColor = importedColor;
             if (!hasFaceColor && faceToSolids.Contains(face)) {
                 const TopTools_ListOfShape& ancestors = faceToSolids.FindFromKey(face);
-                for (TopTools_ListIteratorOfListOfShape solidIt(ancestors); solidIt.More(); solidIt.Next()) {
+                for (TopTools_ListOfShape::Iterator solidIt(ancestors); solidIt.More(); solidIt.Next()) {
                     if (colorTool->GetColor(solidIt.Value(), XCAFDoc_ColorSurf, importedColor) ||
                         colorTool->GetColor(solidIt.Value(), XCAFDoc_ColorGen, importedColor)) {
                         faceColor = importedColor;
