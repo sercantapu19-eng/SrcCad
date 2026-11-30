@@ -38,6 +38,9 @@
 #include <TopAbs_Orientation.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopExp.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_ListIteratorOfListOfShape.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
@@ -188,6 +191,13 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
     BRepMesh_IncrementalMesh mesher(shape, deflection, false, 0.22, true);
     if (!mesher.IsDone()) return loadError("Model üçgen ağına dönüştürülemedi.");
 
+    TopTools_IndexedDataMapOfShapeListOfShape faceToSolids;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_FACE, TopAbs_SOLID, faceToSolids);
+    Quantity_ColorRGBA rootColor(Quantity_Color(0.55, 0.68, 0.82, Quantity_TOC_RGB));
+    const bool hasRootColor = !colorTool.IsNull() &&
+        (colorTool->GetColor(shape, XCAFDoc_ColorSurf, rootColor) ||
+         colorTool->GetColor(shape, XCAFDoc_ColorGen, rootColor));
+
     for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
         const TopoDS_Face face = TopoDS::Face(explorer.Current());
         TopLoc_Location location;
@@ -196,12 +206,22 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
         ++document.faceCount;
         const std::int32_t faceIndex = static_cast<std::int32_t>(document.faces.size());
         document.faces.push_back(face);
-        Quantity_ColorRGBA faceColor(Quantity_Color(0.55, 0.68, 0.82, Quantity_TOC_RGB));
+        Quantity_ColorRGBA faceColor = rootColor;
+        bool hasFaceColor = false;
         if (!colorTool.IsNull()) {
             Quantity_ColorRGBA importedColor;
-            if (colorTool->GetColor(face, XCAFDoc_ColorSurf, importedColor) ||
-                colorTool->GetColor(face, XCAFDoc_ColorGen, importedColor)) {
-                faceColor = importedColor;
+            hasFaceColor = colorTool->GetColor(face, XCAFDoc_ColorSurf, importedColor) ||
+                           colorTool->GetColor(face, XCAFDoc_ColorGen, importedColor);
+            if (hasFaceColor) faceColor = importedColor;
+            if (!hasFaceColor && faceToSolids.Contains(face)) {
+                const TopTools_ListOfShape& ancestors = faceToSolids.FindFromKey(face);
+                for (TopTools_ListIteratorOfListOfShape solidIt(ancestors); solidIt.More(); solidIt.Next()) {
+                    if (colorTool->GetColor(solidIt.Value(), XCAFDoc_ColorSurf, importedColor) ||
+                        colorTool->GetColor(solidIt.Value(), XCAFDoc_ColorGen, importedColor)) {
+                        faceColor = importedColor;
+                        break;
+                    }
+                }
             }
         }
         const Quantity_Color rgb = faceColor.GetRGB();
