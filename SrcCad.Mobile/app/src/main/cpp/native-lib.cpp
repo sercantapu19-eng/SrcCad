@@ -120,6 +120,7 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
     document.clear();
     TopoDS_Shape shape;
     Handle(XCAFDoc_ColorTool) colorTool;
+    NCollection_IndexedDataMap<TopoDS_Shape, XCAFPrs_Style, TopTools_ShapeMapHasher> presentationStyles;
     if (format == "brep") {
         BRep_Builder builder;
         if (!BRepTools::Read(shape, path.c_str(), builder) || shape.IsNull())
@@ -171,7 +172,6 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
         // Collect XDE presentation styles from labels, component instances and
         // sub-shapes. Colors in many STEP assemblies are attached to component
         // labels rather than directly to the resulting TopoDS_Face.
-        NCollection_IndexedDataMap<TopoDS_Shape, XCAFPrs_Style, TopTools_ShapeMapHasher> presentationStyles;
         for (Standard_Integer i = 1; i <= freeShapes.Length(); ++i) {
             XCAFPrs::CollectStyleSettings(
                 freeShapes.Value(i), TopLoc_Location(), presentationStyles);
