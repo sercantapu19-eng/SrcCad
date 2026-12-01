@@ -58,6 +58,7 @@
 #include <XCAFDoc_ShapeTool.hxx>
 #include <XCAFDoc_ColorTool.hxx>
 #include <XCAFDoc_ColorType.hxx>
+#include <XCAFPrs.hxx>
 #include <TDF_LabelSequence.hxx>
 #include <Quantity_ColorRGBA.hxx>
 #endif
@@ -166,6 +167,16 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
         TDF_LabelSequence freeShapes;
         shapeTool->GetFreeShapes(freeShapes);
         if (freeShapes.IsEmpty()) return loadError("STEP dosyasında kök parça veya montaj bulunamadı.");
+
+        // Collect XDE presentation styles from labels, component instances and
+        // sub-shapes. Colors in many STEP assemblies are attached to component
+        // labels rather than directly to the resulting TopoDS_Face.
+        NCollection_IndexedDataMap<TopoDS_Shape, XCAFPrs_Style, TopTools_ShapeMapHasher> presentationStyles;
+        for (Standard_Integer i = 1; i <= freeShapes.Length(); ++i) {
+            XCAFPrs::CollectStyleSettings(
+                freeShapes.Value(i), TopLoc_Location(), presentationStyles);
+        }
+
         BRep_Builder compoundBuilder;
         TopoDS_Compound assembly;
         compoundBuilder.MakeCompound(assembly);
@@ -209,7 +220,16 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
         document.faces.push_back(face);
         Quantity_ColorRGBA faceColor = rootColor;
         bool hasFaceColor = false;
-        if (!colorTool.IsNull()) {
+        // Prefer the XCAF presentation style: it resolves component-instance,
+        // sub-shape, generic/surface and layer-based colors consistently.
+        if (presentationStyles.Contains(face)) {
+            const XCAFPrs_Style& style = presentationStyles.FindFromKey(face);
+            if (style.IsSetColorSurf()) {
+                faceColor = style.GetColorSurfRGBA();
+                hasFaceColor = true;
+            }
+        }
+        if (!hasFaceColor && !colorTool.IsNull()) {
             Quantity_ColorRGBA importedColor;
             hasFaceColor = colorTool->GetColor(face, XCAFDoc_ColorSurf, importedColor) ||
                            colorTool->GetColor(face, XCAFDoc_ColorGen, importedColor);
