@@ -220,28 +220,42 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
         document.faces.push_back(face);
         Quantity_ColorRGBA faceColor = rootColor;
         bool hasFaceColor = false;
-        // Prefer the XCAF presentation style: it resolves component-instance,
-        // sub-shape, generic/surface and layer-based colors consistently.
-        if (presentationStyles.Contains(face)) {
-            const XCAFPrs_Style& style = presentationStyles.FindFromKey(face);
-            if (style.IsSetColorSurf()) {
-                faceColor = style.GetColorSurfRGBA();
-                hasFaceColor = true;
-            }
-        }
-        if (!hasFaceColor && !colorTool.IsNull()) {
+
+        // XDE often stores a part's appearance on the SOLID/component rather
+        // than on its individual faces. A face-only style lookup silently
+        // drops those colors and paints the whole assembly with rootColor.
+        // Resolve most-specific to least-specific: face -> owning solid ->
+        // root/default. Use the same located shapes produced by the assembly
+        // traversal so component-instance placement/style keys can match.
+        auto applyPresentationStyle = [&](const TopoDS_Shape& candidate) -> bool {
+            if (!presentationStyles.Contains(candidate)) return false;
+            const XCAFPrs_Style& style = presentationStyles.FindFromKey(candidate);
+            if (!style.IsSetColorSurf()) return false;
+            faceColor = style.GetColorSurfRGBA();
+            return true;
+        };
+        auto applyXcafColor = [&](const TopoDS_Shape& candidate) -> bool {
+            if (colorTool.IsNull()) return false;
             Quantity_ColorRGBA importedColor;
-            hasFaceColor = colorTool->GetColor(face, XCAFDoc_ColorSurf, importedColor) ||
-                           colorTool->GetColor(face, XCAFDoc_ColorGen, importedColor);
-            if (hasFaceColor) faceColor = importedColor;
-            if (!hasFaceColor && faceToSolids.Contains(face)) {
-                const TopTools_ListOfShape& ancestors = faceToSolids.FindFromKey(face);
-                for (TopTools_ListOfShape::Iterator solidIt(ancestors); solidIt.More(); solidIt.Next()) {
-                    if (colorTool->GetColor(solidIt.Value(), XCAFDoc_ColorSurf, importedColor) ||
-                        colorTool->GetColor(solidIt.Value(), XCAFDoc_ColorGen, importedColor)) {
-                        faceColor = importedColor;
-                        break;
-                    }
+            if (!colorTool->GetColor(candidate, XCAFDoc_ColorSurf, importedColor) &&
+                !colorTool->GetColor(candidate, XCAFDoc_ColorGen, importedColor)) return false;
+            faceColor = importedColor;
+            return true;
+        };
+
+        // Explicit face styling always wins.
+        hasFaceColor = applyPresentationStyle(face) || applyXcafColor(face);
+
+        // Inherited part/component styling is applied to every face belonging
+        // to that solid. Check presentation styles before direct color-tool
+        // lookup because CollectStyleSettings resolves instance overrides.
+        if (!hasFaceColor && faceToSolids.Contains(face)) {
+            const TopTools_ListOfShape& ancestors = faceToSolids.FindFromKey(face);
+            for (TopTools_ListOfShape::Iterator solidIt(ancestors); solidIt.More(); solidIt.Next()) {
+                const TopoDS_Shape& solid = solidIt.Value();
+                if (applyPresentationStyle(solid) || applyXcafColor(solid)) {
+                    hasFaceColor = true;
+                    break;
                 }
             }
         }
