@@ -126,9 +126,9 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
     } else if (format == "iges") {
 #if defined(SRCCAD_HAS_IGES_READER)
         IGESControl_Reader igesReader;
-        if (!Interface_Static::SetCVal("xstep.cascade.unit", "MM")) {
-            return loadError("OCCT birim parametresi xstep.cascade.unit kullanılamıyor.");
-        }
+        // Unit override is best-effort: some Android OCCT builds omit this parameter.
+        // Do not abort a valid import when the optional setting is unavailable.
+        Interface_Static::SetCVal("xstep.cascade.unit", "MM");
         if (igesReader.ReadFile(path.c_str()) != IFSelect_RetDone)
             return loadError("OCCT IGES okuyucusu dosyayı açamadı (ReadFile).");
         if (igesReader.TransferRoots() <= 0)
@@ -141,8 +141,9 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
     } else {
         // XDE/CAF transfer is required: STEPControl_Reader alone discards
         // product structure, names and presentation colors.
-        if (!Interface_Static::SetCVal("xstep.cascade.unit", "MM"))
-            return loadError("OCCT STEP unit parameter xstep.cascade.unit is unavailable.");
+        // Unit override is optional across OCCT builds; keep the reader usable
+        // when this static parameter is not registered in the Android package.
+        Interface_Static::SetCVal("xstep.cascade.unit", "MM");
         Handle(XCAFApp_Application) application = XCAFApp_Application::GetApplication();
         Handle(TDocStd_Document) xcafDocument;
         application->NewDocument(TCollection_ExtendedString("MDTV-XCAF"), xcafDocument);
