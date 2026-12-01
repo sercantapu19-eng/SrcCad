@@ -205,7 +205,17 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
     TopTools_IndexedDataMapOfShapeListOfShape faceToSolids;
     TopExp::MapShapesAndAncestors(shape, TopAbs_FACE, TopAbs_SOLID, faceToSolids);
     Quantity_ColorRGBA rootColor(Quantity_Color(0.55, 0.68, 0.82, Quantity_TOC_RGB));
-    if (!colorTool.IsNull()) {
+    // Root/assembly styles are also stored in the XCAF presentation map.
+    // Resolve them before the legacy shape-based color-tool fallback.
+    bool hasRootStyle = false;
+    if (presentationStyles.Contains(shape)) {
+        const XCAFPrs_Style& rootStyle = presentationStyles.FindFromKey(shape);
+        if (rootStyle.IsSetColorSurf()) {
+            rootColor = rootStyle.GetColorSurfRGBA();
+            hasRootStyle = true;
+        }
+    }
+    if (!hasRootStyle && !colorTool.IsNull()) {
         colorTool->GetColor(shape, XCAFDoc_ColorSurf, rootColor) ||
         colorTool->GetColor(shape, XCAFDoc_ColorGen, rootColor);
     }
