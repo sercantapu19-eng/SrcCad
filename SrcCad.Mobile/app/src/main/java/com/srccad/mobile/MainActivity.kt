@@ -658,7 +658,7 @@ class MainActivity : ComponentActivity() {
                                     ImportResult(
                                         selectedName, destination,
                                         response.optInt("faces"), response.optInt("triangles"),
-                                        vertices, indices, bounds, faceIds, vertexColors
+                                        vertices, indices, bounds, faceIds, vertexColors, componentIds, components
                                     ),
                                     null, true
                                 )
