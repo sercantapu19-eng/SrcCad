@@ -437,9 +437,9 @@ class MainActivity : ComponentActivity() {
         AlertDialog.Builder(this).setTitle(title)
             .setItems(arrayOf("Gizle", "İzole et", "Yeni sekmede aç")) { _, which ->
                 when (which) {
-                    0 -> { hiddenComponentIds = hiddenComponentIds + componentId; viewer.setHiddenComponents(hiddenComponentIds); statusText = "$" + "title gizlendi." }
-                    1 -> { hiddenComponentIds = (0 until componentCount).filter { it != componentId }.toSet(); viewer.setHiddenComponents(hiddenComponentIds); activeComponentTab = null; statusText = "$" + "title izole edildi. Diğer parçalar geçici olarak gizlendi." }
-                    2 -> { if (componentId !in componentTabs) componentTabs = componentTabs + componentId; activeComponentTab = componentId; hiddenComponentIds = (0 until componentCount).filter { it != componentId }.toSet(); viewer.setHiddenComponents(hiddenComponentIds); statusText = "$" + "title yeni parça sekmesinde açıldı." }
+                    0 -> { hiddenComponentIds = hiddenComponentIds + componentId; viewer.setHiddenComponents(hiddenComponentIds); statusText = title + " gizlendi." }
+                    1 -> { hiddenComponentIds = (0 until componentCount).filter { it != componentId }.toSet(); viewer.setHiddenComponents(hiddenComponentIds); activeComponentTab = null; statusText = title + " izole edildi. Diğer parçalar geçici olarak gizlendi." }
+                    2 -> { if (componentId !in componentTabs) componentTabs = componentTabs + componentId; activeComponentTab = componentId; hiddenComponentIds = (0 until componentCount).filter { it != componentId }.toSet(); viewer.setHiddenComponents(hiddenComponentIds); statusText = title + " yeni parça sekmesinde açıldı." }
                 }
             }.setNegativeButton("Vazgeç", null).show()
     }
