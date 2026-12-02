@@ -36,8 +36,12 @@ class CadGlSurfaceView(context: Context) : GLSurfaceView(context) {
         renderMode = RENDERMODE_WHEN_DIRTY
     }
 
-    fun submitMesh(vertices: FloatArray, indices: IntArray, bounds: DoubleArray, triangleFaceIds: IntArray) {
-        queueEvent { cadRenderer.setMesh(vertices, indices, bounds, triangleFaceIds); requestRender() }
+    fun submitMesh(vertices: FloatArray, indices: IntArray, bounds: DoubleArray, triangleFaceIds: IntArray, vertexColors: FloatArray = FloatArray(0), triangleComponentIds: IntArray = IntArray(0)) {
+        queueEvent { cadRenderer.setMesh(vertices, indices, bounds, triangleFaceIds, vertexColors, triangleComponentIds); requestRender() }
+    }
+
+    fun setHiddenComponents(hiddenIds: Set<Int>) {
+        queueEvent { cadRenderer.setHiddenComponents(hiddenIds); requestRender() }
     }
 
     fun highlightFaces(faceIds: IntArray) {
@@ -161,6 +165,9 @@ private class CadGlRenderer(private val density: Float) : GLSurfaceView.Renderer
     private var vertexBuffer: FloatBuffer? = null
     private var indexBuffer: IntBuffer? = null
     private var indexCount = 0
+    private var sourceIndices = IntArray(0)
+    private var triangleComponentIds = IntArray(0)
+    private var hiddenComponentIds = emptySet<Int>()
     private var triangleFaceIds = IntArray(0)
     private var selectedFaceIds = IntArray(0)
     private var highlightIndexBufferId = 0
@@ -174,6 +181,8 @@ private class CadGlRenderer(private val density: Float) : GLSurfaceView.Renderer
     private var edgeRanges = emptyList<Pair<Int, Int>>()
     private var vertexBufferId = 0
     private var indexBufferId = 0
+    private var colorBufferId = 0
+    private var colorBuffer: FloatBuffer? = null
     private var meshUploaded = false
     private var surfaceWidth = 1
     private var surfaceHeight = 1
@@ -199,8 +208,8 @@ private class CadGlRenderer(private val density: Float) : GLSurfaceView.Renderer
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
         program = createProgram(VERTEX_SHADER, FRAGMENT_SHADER)
-        val bufferIds = IntArray(2)
-        GLES30.glGenBuffers(2, bufferIds, 0)
+        val bufferIds = IntArray(3)
+        GLES30.glGenBuffers(3, bufferIds, 0)
         val highlightIds = IntArray(4)
         GLES30.glGenBuffers(4, highlightIds, 0)
         highlightIndexBufferId = highlightIds[0]
@@ -209,6 +218,7 @@ private class CadGlRenderer(private val density: Float) : GLSurfaceView.Renderer
         dimensionBufferId = highlightIds[3]
         vertexBufferId = bufferIds[0]
         indexBufferId = bufferIds[1]
+        colorBufferId = bufferIds[2]
         meshUploaded = false
     }
 
@@ -250,6 +260,11 @@ private class CadGlRenderer(private val density: Float) : GLSurfaceView.Renderer
             indices.position(0)
             GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, indexBufferId)
             GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, indices.capacity() * 4, indices, GLES30.GL_STATIC_DRAW)
+            colorBuffer?.let { colors ->
+                colors.position(0)
+                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, colorBufferId)
+                GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, colors.capacity() * 4, colors, GLES30.GL_STATIC_DRAW)
+            }
             meshUploaded = true
         }
 
@@ -259,6 +274,16 @@ private class CadGlRenderer(private val density: Float) : GLSurfaceView.Renderer
         GLES30.glEnableVertexAttribArray(1)
         GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 24, 12)
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, indexBufferId)
+        val useVertexColors = colorBuffer != null
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uUseVertexColor"), if (useVertexColors) 1 else 0)
+        if (useVertexColors) {
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, colorBufferId)
+            GLES30.glEnableVertexAttribArray(2)
+            GLES30.glVertexAttribPointer(2, 3, GLES30.GL_FLOAT, false, 12, 0)
+        } else {
+            GLES30.glDisableVertexAttribArray(2)
+            GLES30.glVertexAttrib3f(2, 0.55f, 0.68f, 0.82f)
+        }
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, indexCount, GLES30.GL_UNSIGNED_INT, 0)
         if (modelEdgeVertexCount > 0) {
             GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uModelEdge"), 1)
@@ -319,6 +344,7 @@ private class CadGlRenderer(private val density: Float) : GLSurfaceView.Renderer
         }
         GLES30.glDisableVertexAttribArray(0)
         GLES30.glDisableVertexAttribArray(1)
+        GLES30.glDisableVertexAttribArray(2)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0)
     }
@@ -358,23 +384,27 @@ private class CadGlRenderer(private val density: Float) : GLSurfaceView.Renderer
         return floatArrayOf(ox, oy, oz, dx / length, dy / length, dz / length, edgeTolerance)
     }
 
-    fun setMesh(vertices: FloatArray, indices: IntArray, bounds: DoubleArray, faceIds: IntArray) {
+    fun setMesh(vertices: FloatArray, indices: IntArray, bounds: DoubleArray, faceIds: IntArray, colors: FloatArray, componentIds: IntArray) {
         if (vertices.size < 18 || vertices.size % 6 != 0 || indices.isEmpty() || bounds.size != 6) {
             clearMesh()
             return
         }
         vertexBuffer = ByteBuffer.allocateDirect(vertices.size * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(vertices); position(0) }
-        indexBuffer = ByteBuffer.allocateDirect(indices.size * 4)
-            .order(ByteOrder.nativeOrder()).asIntBuffer().apply { put(indices); position(0) }
-        indexCount = indices.size
+        sourceIndices = indices.copyOf()
+        triangleComponentIds = componentIds.copyOf()
+        hiddenComponentIds = emptySet()
+        rebuildVisibleIndices()
+        colorBuffer = if (colors.size == (vertices.size / 6) * 3) {
+            ByteBuffer.allocateDirect(colors.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(colors); position(0) }
+        } else null
         triangleFaceIds = faceIds.copyOf()
         selectedFaceIds = IntArray(0)
         highlightIndexCount = 0
         edgeVertexCount = 0
         edgeRanges = emptyList()
         meshUploaded = false
-        buildVisibleModelEdges(vertices, indices)
+        buildVisibleModelEdges(vertices, visibleIndices())
         centerX = ((bounds[0] + bounds[3]) * 0.5).toFloat()
         centerY = ((bounds[1] + bounds[4]) * 0.5).toFloat()
         centerZ = ((bounds[2] + bounds[5]) * 0.5).toFloat()
@@ -384,6 +414,33 @@ private class CadGlRenderer(private val density: Float) : GLSurfaceView.Renderer
         )
         modelScale = if (extent > 1e-9f) 2.2f / extent else 1f
         resetCamera()
+    }
+
+    fun setHiddenComponents(hiddenIds: Set<Int>) {
+        hiddenComponentIds = hiddenIds.toSet()
+        rebuildVisibleIndices()
+        buildVisibleModelEdges(vertexBuffer?.let { buffer ->
+            val copy = FloatArray(buffer.capacity()); buffer.position(0); buffer.get(copy); buffer.position(0); copy
+        } ?: FloatArray(0), visibleIndices())
+        meshUploaded = false
+    }
+
+    private fun visibleIndices(): IntArray {
+        if (sourceIndices.isEmpty() || triangleComponentIds.size * 3 != sourceIndices.size || hiddenComponentIds.isEmpty()) return sourceIndices
+        val out = ArrayList<Int>(sourceIndices.size)
+        for (triangle in triangleComponentIds.indices) {
+            if (triangleComponentIds[triangle] in hiddenComponentIds) continue
+            val base = triangle * 3
+            out.add(sourceIndices[base]); out.add(sourceIndices[base + 1]); out.add(sourceIndices[base + 2])
+        }
+        return out.toIntArray()
+    }
+
+    private fun rebuildVisibleIndices() {
+        val visible = visibleIndices()
+        indexCount = visible.size
+        indexBuffer = ByteBuffer.allocateDirect(visible.size * 4)
+            .order(ByteOrder.nativeOrder()).asIntBuffer().apply { put(visible); position(0) }
     }
 
     // Build a clean CAD edge overlay from the tessellated surface mesh.
@@ -544,6 +601,7 @@ private class CadGlRenderer(private val density: Float) : GLSurfaceView.Renderer
         edgeRanges = emptyList()
         vertexBuffer = null
         indexBuffer = null
+        colorBuffer = null
         indexCount = 0
         meshUploaded = false
         resetCamera()
@@ -626,18 +684,23 @@ private class CadGlRenderer(private val density: Float) : GLSurfaceView.Renderer
             #version 300 es
             layout(location = 0) in vec3 aPosition;
             layout(location = 1) in vec3 aNormal;
+            layout(location = 2) in vec3 aColor;
             uniform mat4 uMvp;
             uniform mat4 uModel;
             out vec3 vNormal;
+            out vec3 vColor;
             void main() {
                 gl_Position = uMvp * vec4(aPosition, 1.0);
                 vNormal = mat3(uModel) * aNormal;
+                vColor = aColor;
             }
         """
         private const val FRAGMENT_SHADER = """
             #version 300 es
             precision highp float;
             in vec3 vNormal;
+            in vec3 vColor;
+            uniform int uUseVertexColor;
             uniform int uHighlight;
             uniform int uEdgeHighlight;
             uniform int uModelEdge;
@@ -653,7 +716,8 @@ private class CadGlRenderer(private val density: Float) : GLSurfaceView.Renderer
                 // the yellow selected-edge overlay and the normal blue-grey model.
                 vec3 baseColor = (uEdgeHighlight == 1) ? vec3(1.0, 0.86, 0.02) :
                     ((uHighlight == 1) ? vec3(1.0, 0.24, 0.035) :
-                    ((uModelEdge == 1) ? vec3(0.075, 0.095, 0.12) : vec3(0.55, 0.68, 0.82)));
+                    ((uModelEdge == 1) ? vec3(0.075, 0.095, 0.12) :
+                    ((uUseVertexColor == 1) ? vColor : vec3(0.55, 0.68, 0.82))));
                 outColor = vec4(baseColor * ((uHighlight == 1 || uModelEdge == 1) ? 1.0 : light), 1.0);
             }
         """

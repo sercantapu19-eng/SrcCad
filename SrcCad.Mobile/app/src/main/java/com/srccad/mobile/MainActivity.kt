@@ -59,6 +59,10 @@ class MainActivity : ComponentActivity() {
     private var modelSummary by mutableStateOf("Model yüklenmedi")
     private var isBusy by mutableStateOf(false)
     private var hasModel by mutableStateOf(false)
+    private var componentCount by mutableStateOf(0)
+    private var hiddenComponentIds by mutableStateOf(emptySet<Int>())
+    private var triangleFaceToComponent by mutableStateOf(emptyMap<Int, Int>())
+    private var componentTabs by mutableStateOf(emptyList<Int>())
     private var measurementMode by mutableStateOf(false)
     private var measurementAvailable by mutableStateOf(false)
     private var dxfDrawing by mutableStateOf<DxfDrawing?>(null)
@@ -165,6 +169,23 @@ class MainActivity : ComponentActivity() {
                                 Modifier.weight(1f).fillMaxWidth().background(Color(0xFF202833))
                             ) {
                                 AndroidView(factory = { viewer }, modifier = Modifier.fillMaxSize())
+                                if (componentTabs.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        TextButton(onClick = {
+                                            hiddenComponentIds = emptySet()
+                                            viewer.setHiddenComponents(emptySet())
+                                        }) { Text("Montaj") }
+                                        componentTabs.forEach { componentId ->
+                                            TextButton(onClick = {
+                                                hiddenComponentIds = (0 until componentCount).filter { it != componentId }.toSet()
+                                                viewer.setHiddenComponents(hiddenComponentIds)
+                                            }) { Text("Parça #" + (componentId + 1)) }
+                                        }
+                                    }
+                                }
                                 val dxf = dxfDrawing
                                 if (dxf != null) {
                                     DxfCanvasView(dxf, dxfFitToken, Modifier.fillMaxSize(), measurementMode, dxfMeasurePoints) { x, y -> handleDxfMeasurePoint(x, y) }
@@ -312,6 +333,11 @@ class MainActivity : ComponentActivity() {
                                 ) {
                                     Text(if (measurementMode) "Ölçümü Kapat" else if (compactLayout) "Ölç" else "Otomatik Ölçüm")
                                 }
+                                if (componentCount > 0 && hasModel) {
+                                    TextButton(onClick = { showComponentVisibilityDialog() }) {
+                                        Text("Bileşenler")
+                                    }
+                                }
                                 if (measurementMode) {
                                     TextButton(
                                         onClick = {
@@ -386,6 +412,7 @@ class MainActivity : ComponentActivity() {
                     val vertices = NativeCadEngine.nativeGetVertices(nativeHandle)
                     val indices = NativeCadEngine.nativeGetIndices(nativeHandle)
                     val faceIds = NativeCadEngine.nativeGetTriangleFaceIndices(nativeHandle)
+                    val vertexColors = NativeCadEngine.nativeGetVertexColors(nativeHandle)
                     val bounds = NativeCadEngine.nativeGetBounds(nativeHandle)
                     if (vertices.isEmpty() || indices.isEmpty() || bounds.size != 6) {
                         throw IllegalStateException("Demo model görüntüleme ağı oluşturulamadı.")
@@ -398,7 +425,8 @@ class MainActivity : ComponentActivity() {
                         vertices,
                         indices,
                         bounds,
-                        faceIds
+                        faceIds,
+                        vertexColors
                     )
                 }
                 presentModel(result, enableMeasurement = false)
@@ -414,11 +442,72 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun showComponentActionsDialog(componentId: Int) {
+        if (componentId !in 0 until componentCount) return
+        val title = "Katı gövde #" + (componentId + 1)
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(arrayOf("Gizle", "İzole et", "Yeni sekmede aç")) { _, which ->
+                when (which) {
+                    0 -> {
+                        hiddenComponentIds = hiddenComponentIds + componentId
+                        viewer.setHiddenComponents(hiddenComponentIds)
+                        statusText = title + " gizlendi."
+                    }
+                    1 -> {
+                        hiddenComponentIds = (0 until componentCount).filter { it != componentId }.toSet()
+                        viewer.setHiddenComponents(hiddenComponentIds)
+                        statusText = title + " izole edildi."
+                    }
+                    2 -> {
+                        if (componentId !in componentTabs) componentTabs = componentTabs + componentId
+                        hiddenComponentIds = (0 until componentCount).filter { it != componentId }.toSet()
+                        viewer.setHiddenComponents(hiddenComponentIds)
+                        statusText = title + " ayrı parça sekmesinde açıldı."
+                    }
+                }
+            }
+            .setNegativeButton("Vazgeç", null)
+            .show()
+    }
+
+    private fun showComponentVisibilityDialog() {
+        val count = componentCount
+        if (count <= 0) return
+        val labels = Array(count) { index -> "Katı gövde #${index + 1}" }
+        val checked = BooleanArray(count) { index -> index !in hiddenComponentIds }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Bileşen görünürlüğü")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                hiddenComponentIds = if (isChecked) hiddenComponentIds - which else hiddenComponentIds + which
+                viewer.setHiddenComponents(hiddenComponentIds)
+            }
+            .setNeutralButton("Tümünü göster") { _, _ ->
+                hiddenComponentIds = emptySet()
+                viewer.setHiddenComponents(emptySet())
+            }
+            .setNegativeButton("Kapat", null)
+            .setPositiveButton("Tümünü gizle") { _, _ ->
+                hiddenComponentIds = (0 until count).toSet()
+                viewer.setHiddenComponents(hiddenComponentIds)
+            }
+            .create()
+        dialog.show()
+    }
+
     private fun presentModel(result: ImportResult, enableMeasurement: Boolean) {
         dxfDrawing = null
         currentImport?.delete()
         currentImport = result.file
-        viewer.submitMesh(result.vertices, result.indices, result.bounds, result.triangleFaceIds)
+        componentCount = result.componentCount
+        hiddenComponentIds = emptySet()
+        triangleFaceToComponent = result.triangleFaceIds.indices.mapNotNull { index ->
+            val faceId = result.triangleFaceIds[index]
+            val componentId = result.triangleComponentIds.getOrNull(index)
+            if (faceId >= 0 && componentId != null && componentId >= 0) faceId to componentId else null
+        }.toMap()
+        componentTabs = emptyList()
+        viewer.submitMesh(result.vertices, result.indices, result.bounds, result.triangleFaceIds, result.vertexColors, result.triangleComponentIds)
         fileName = result.displayName
         modelSummary = if (result.faces > 0) result.faces.toString() + " yüzey • " + result.triangles + " üçgen"
             else "Ağ (mesh) modeli • " + result.triangles + " üçgen"
@@ -612,6 +701,9 @@ class MainActivity : ComponentActivity() {
                                 val vertices = NativeCadEngine.nativeGetVertices(nativeHandle)
                                 val indices = NativeCadEngine.nativeGetIndices(nativeHandle)
                                 val faceIds = NativeCadEngine.nativeGetTriangleFaceIndices(nativeHandle)
+                                val vertexColors = NativeCadEngine.nativeGetVertexColors(nativeHandle)
+                                val componentIds = NativeCadEngine.nativeGetTriangleComponentIndices(nativeHandle)
+                                val components = NativeCadEngine.nativeGetComponentCount(nativeHandle)
                                 val bounds = NativeCadEngine.nativeGetBounds(nativeHandle)
                                 if (vertices.isEmpty() || indices.isEmpty() || bounds.size != 6) {
                                     throw IllegalStateException("Geometri okundu ancak görüntülenebilir üçgen ağı üretilemedi.")
@@ -620,7 +712,7 @@ class MainActivity : ComponentActivity() {
                                     ImportResult(
                                         selectedName, destination,
                                         response.optInt("faces"), response.optInt("triangles"),
-                                        vertices, indices, bounds, faceIds
+                                        vertices, indices, bounds, faceIds, vertexColors, componentIds, components
                                     ),
                                     null, true
                                 )
@@ -693,7 +785,12 @@ class MainActivity : ComponentActivity() {
                 if (picked.size >= 10 && faceId >= 0) {
                     viewer.highlightEdges()
                     viewer.highlightFaces(intArrayOf(faceId))
-                    statusText = "Yüzey seçildi. Seçili yüzey turuncu renkle vurgulandı."
+                    val componentId = triangleFaceToComponent[faceId]
+                    if (componentId != null && componentCount > 0) {
+                        showComponentActionsDialog(componentId)
+                    } else {
+                        statusText = "Yüzey seçildi; bileşen eşlemesi bulunamadı."
+                    }
                 } else {
                     viewer.highlightFaces(intArrayOf())
                     viewer.highlightEdges()
@@ -856,7 +953,10 @@ class MainActivity : ComponentActivity() {
         val vertices: FloatArray,
         val indices: IntArray,
         val bounds: DoubleArray,
-        val triangleFaceIds: IntArray
+        val triangleFaceIds: IntArray,
+        val vertexColors: FloatArray = FloatArray(0),
+        val triangleComponentIds: IntArray = IntArray(0),
+        val componentCount: Int = 0
     )
 }
 

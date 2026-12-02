@@ -33,9 +33,14 @@
 #include <Poly_Triangle.hxx>
 #include <Poly_Triangulation.hxx>
 #include <STEPControl_Reader.hxx>
+#include <STEPCAFControl_Reader.hxx>
+#include <Quantity_Color.hxx>
 #include <TopAbs_Orientation.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopExp.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
@@ -47,6 +52,17 @@
 #include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
 #include <TopoDS_Edge.hxx>
+#include <XCAFApp_Application.hxx>
+#include <TDocStd_Document.hxx>
+#include <TCollection_ExtendedString.hxx>
+#include <TDF_ChildIterator.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
+#include <XCAFDoc_ColorTool.hxx>
+#include <XCAFDoc_ColorType.hxx>
+#include <XCAFPrs.hxx>
+#include <TDF_LabelSequence.hxx>
+#include <Quantity_ColorRGBA.hxx>
 #endif
 
 namespace {
@@ -57,15 +73,20 @@ struct CadDocument {
     int faceCount = 0;
     int triangleCount = 0;
     std::vector<std::int32_t> triangleFaceIndices;
+    std::vector<std::int32_t> triangleComponentIndices;
+    int componentCount = 0;
+    std::vector<float> vertexColors;   // r,g,b per vertex; empty means renderer default
     bool loaded = false;
 #if defined(SRCCAD_WITH_OCCT)
     TopoDS_Shape shape;
     std::vector<TopoDS_Face> faces;
 #endif
     void clear() {
-        vertices.clear(); indices.clear();
+        vertices.clear(); indices.clear(); vertexColors.clear();
         faceCount = 0; triangleCount = 0; loaded = false;
         triangleFaceIndices.clear();
+        triangleComponentIndices.clear();
+        componentCount = 0;
 #if defined(SRCCAD_WITH_OCCT)
         faces.clear();
 #endif
@@ -104,6 +125,10 @@ std::string loadError(const std::string& message) {
 std::string loadStep(CadDocument& document, const std::string& path, const std::string& format) {
     document.clear();
     TopoDS_Shape shape;
+    Handle(XCAFDoc_ColorTool) colorTool;
+    NCollection_IndexedDataMap<TopoDS_Shape, XCAFPrs_Style, TopTools_ShapeMapHasher> presentationStyles;
+    struct LabelShapeColor { TopoDS_Shape shape; Quantity_ColorRGBA color; };
+    std::vector<LabelShapeColor> labelShapeColors;
     if (format == "brep") {
         BRep_Builder builder;
         if (!BRepTools::Read(shape, path.c_str(), builder) || shape.IsNull())
@@ -111,9 +136,9 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
     } else if (format == "iges") {
 #if defined(SRCCAD_HAS_IGES_READER)
         IGESControl_Reader igesReader;
-        if (!Interface_Static::SetCVal("xstep.cascade.unit", "MM")) {
-            return loadError("OCCT birim parametresi xstep.cascade.unit kullanılamıyor.");
-        }
+        // Unit override is best-effort: some Android OCCT builds omit this parameter.
+        // Do not abort a valid import when the optional setting is unavailable.
+        Interface_Static::SetCVal("xstep.cascade.unit", "MM");
         if (igesReader.ReadFile(path.c_str()) != IFSelect_RetDone)
             return loadError("OCCT IGES okuyucusu dosyayı açamadı (ReadFile).");
         if (igesReader.TransferRoots() <= 0)
@@ -124,18 +149,67 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
         return loadError("Bu Android OCCT paketinde IGESControl_Reader.hxx bulunmadığı için IGES desteği derlenemiyor.");
 #endif
     } else {
-        STEPControl_Reader reader; // initializes the STEP controller and its Interface_Static parameters
-        // Normalize every STEP source unit to millimetres for predictable CAD measurement.
-        if (!Interface_Static::SetCVal("xstep.cascade.unit", "MM")) {
-            return loadError("OCCT STEP unit parameter xstep.cascade.unit is unavailable.");
-        }
-        if (reader.ReadFile(path.c_str()) != IFSelect_RetDone)
-            return loadError("OCCT STEP okuyucusu dosyayı açamadı (ReadFile).");
-        if (reader.TransferRoots() <= 0)
-            return loadError("STEP dosyasında aktarılabilir geometrik kök bulunamadı.");
+        // XDE/CAF transfer is required: STEPControl_Reader alone discards
+        // product structure, names and presentation colors.
+        // Unit override is optional across OCCT builds; keep the reader usable
+        // when this static parameter is not registered in the Android package.
+        Interface_Static::SetCVal("xstep.cascade.unit", "MM");
+        Handle(XCAFApp_Application) application = XCAFApp_Application::GetApplication();
+        Handle(TDocStd_Document) xcafDocument;
+        application->NewDocument(TCollection_ExtendedString("MDTV-XCAF"), xcafDocument);
+        if (xcafDocument.IsNull()) return loadError("XCAF belgesi oluşturulamadı.");
 
-        shape = reader.OneShape();
-        if (shape.IsNull()) return loadError("STEP dosyasından geçerli B-rep şekli üretilemedi.");
+        STEPCAFControl_Reader reader;
+        reader.SetColorMode(true);
+        reader.SetNameMode(true);
+        reader.SetLayerMode(true);
+        if (reader.ReadFile(path.c_str()) != IFSelect_RetDone)
+            return loadError("OCCT renkli STEP okuyucusu dosyayı açamadı (ReadFile).");
+        if (!reader.Transfer(xcafDocument))
+            return loadError("STEP/XCAF aktarımı başarısız oldu; aktarılabilir ürün bulunamadı.");
+
+        Handle(XCAFDoc_ShapeTool) shapeTool = XCAFDoc_DocumentTool::ShapeTool(xcafDocument->Main());
+        colorTool = XCAFDoc_DocumentTool::ColorTool(xcafDocument->Main());
+        if (shapeTool.IsNull() || colorTool.IsNull())
+            return loadError("XCAF parça veya renk araçları başlatılamadı.");
+
+        TDF_LabelSequence freeShapes;
+        shapeTool->GetFreeShapes(freeShapes);
+        if (freeShapes.IsEmpty()) return loadError("STEP dosyasında kök parça veya montaj bulunamadı.");
+
+        // Collect both resolved presentation styles and the original XCAF
+        // label-to-shape color assignments. The latter is a reliable fallback
+        // for STEP files whose STYLED_ITEM targets a MANIFOLD_SOLID_BREP label.
+        for (Standard_Integer i = 1; i <= freeShapes.Length(); ++i) {
+            const TDF_Label rootLabel = freeShapes.Value(i);
+            XCAFPrs::CollectStyleSettings(rootLabel, TopLoc_Location(), presentationStyles);
+            std::vector<TDF_Label> pendingLabels;
+            pendingLabels.push_back(rootLabel);
+            for (std::size_t labelIndex = 0; labelIndex < pendingLabels.size(); ++labelIndex) {
+                const TDF_Label currentLabel = pendingLabels[labelIndex];
+                const TopoDS_Shape labelShape = shapeTool->GetShape(currentLabel);
+                if (!labelShape.IsNull()) {
+                    Quantity_ColorRGBA labelColor;
+                    if (XCAFDoc_ColorTool::GetColor(currentLabel, XCAFDoc_ColorSurf, labelColor) ||
+                        XCAFDoc_ColorTool::GetColor(currentLabel, XCAFDoc_ColorGen, labelColor)) {
+                        labelShapeColors.push_back({labelShape, labelColor});
+                    }
+                }
+                for (TDF_ChildIterator child(currentLabel); child.More(); child.Next()) {
+                    pendingLabels.push_back(child.Value());
+                }
+            }
+        }
+
+        BRep_Builder compoundBuilder;
+        TopoDS_Compound assembly;
+        compoundBuilder.MakeCompound(assembly);
+        for (Standard_Integer i = 1; i <= freeShapes.Length(); ++i) {
+            const TopoDS_Shape rootShape = shapeTool->GetShape(freeShapes.Value(i));
+            if (!rootShape.IsNull()) compoundBuilder.Add(assembly, rootShape);
+        }
+        if (assembly.IsNull()) return loadError("STEP montaj geometrisi oluşturulamadı.");
+        shape = assembly;
     }
 
     Bnd_Box box;
@@ -152,6 +226,27 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
     BRepMesh_IncrementalMesh mesher(shape, deflection, false, 0.22, true);
     if (!mesher.IsDone()) return loadError("Model üçgen ağına dönüştürülemedi.");
 
+    TopTools_IndexedDataMapOfShapeListOfShape faceToSolids;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_FACE, TopAbs_SOLID, faceToSolids);
+    TopTools_IndexedMapOfShape solidMap;
+    TopExp::MapShapes(shape, TopAbs_SOLID, solidMap);
+    document.componentCount = solidMap.Extent();
+    Quantity_ColorRGBA rootColor(Quantity_Color(0.55, 0.68, 0.82, Quantity_TOC_RGB));
+    // Root/assembly styles are also stored in the XCAF presentation map.
+    // Resolve them before the legacy shape-based color-tool fallback.
+    bool hasRootStyle = false;
+    if (presentationStyles.Contains(shape)) {
+        const XCAFPrs_Style& rootStyle = presentationStyles.FindFromKey(shape);
+        if (rootStyle.IsSetColorSurf()) {
+            rootColor = rootStyle.GetColorSurfRGBA();
+            hasRootStyle = true;
+        }
+    }
+    if (!hasRootStyle && !colorTool.IsNull()) {
+        colorTool->GetColor(shape, XCAFDoc_ColorSurf, rootColor) ||
+        colorTool->GetColor(shape, XCAFDoc_ColorGen, rootColor);
+    }
+
     for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
         const TopoDS_Face face = TopoDS::Face(explorer.Current());
         TopLoc_Location location;
@@ -160,6 +255,75 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
         ++document.faceCount;
         const std::int32_t faceIndex = static_cast<std::int32_t>(document.faces.size());
         document.faces.push_back(face);
+        Quantity_ColorRGBA faceColor = rootColor;
+        bool hasFaceColor = false;
+
+        // XDE often stores a part's appearance on the SOLID/component rather
+        // than on its individual faces. A face-only style lookup silently
+        // drops those colors and paints the whole assembly with rootColor.
+        // Resolve most-specific to least-specific: face -> owning solid ->
+        // root/default. Use the same located shapes produced by the assembly
+        // traversal so component-instance placement/style keys can match.
+        auto applyPresentationStyle = [&](const TopoDS_Shape& candidate) -> bool {
+            if (!presentationStyles.Contains(candidate)) return false;
+            const XCAFPrs_Style& style = presentationStyles.FindFromKey(candidate);
+            if (!style.IsSetColorSurf()) return false;
+            faceColor = style.GetColorSurfRGBA();
+            return true;
+        };
+        auto applyLabelColor = [&](const TopoDS_Shape& candidate) -> bool {
+            // First require an exact TShape + Location match so differently
+            // colored instances of the same part remain independently styled.
+            for (const LabelShapeColor& entry : labelShapeColors) {
+                if (entry.shape.IsSame(candidate)) {
+                    faceColor = entry.color;
+                    return true;
+                }
+            }
+            // A partner-only fallback is safe only when the underlying part
+            // has one unambiguous label color in this imported assembly.
+            const LabelShapeColor* partnerMatch = nullptr;
+            for (const LabelShapeColor& entry : labelShapeColors) {
+                if (!entry.shape.IsPartner(candidate)) continue;
+                if (partnerMatch != nullptr) return false;
+                partnerMatch = &entry;
+            }
+            if (partnerMatch == nullptr) return false;
+            faceColor = partnerMatch->color;
+            return true;
+        };
+        auto applyXcafColor = [&](const TopoDS_Shape& candidate) -> bool {
+            if (!colorTool.IsNull()) {
+                Quantity_ColorRGBA importedColor;
+                if (colorTool->GetColor(candidate, XCAFDoc_ColorSurf, importedColor) ||
+                    colorTool->GetColor(candidate, XCAFDoc_ColorGen, importedColor)) {
+                    faceColor = importedColor;
+                    return true;
+                }
+            }
+            return applyLabelColor(candidate);
+        };
+
+        // Explicit face styling always wins.
+        hasFaceColor = applyPresentationStyle(face) || applyXcafColor(face);
+
+        // Inherited part/component styling is applied to every face belonging
+        // to that solid. Check presentation styles before direct color-tool
+        // lookup because CollectStyleSettings resolves instance overrides.
+        if (!hasFaceColor && faceToSolids.Contains(face)) {
+            const TopTools_ListOfShape& ancestors = faceToSolids.FindFromKey(face);
+            for (TopTools_ListOfShape::Iterator solidIt(ancestors); solidIt.More(); solidIt.Next()) {
+                const TopoDS_Shape& solid = solidIt.Value();
+                if (applyPresentationStyle(solid) || applyXcafColor(solid)) {
+                    hasFaceColor = true;
+                    break;
+                }
+            }
+        }
+        const Quantity_Color rgb = faceColor.GetRGB();
+        const float red = static_cast<float>(rgb.Red());
+        const float green = static_cast<float>(rgb.Green());
+        const float blue = static_cast<float>(rgb.Blue());
         for (int index = 1; index <= triangulation->NbTriangles(); ++index) {
             int n1 = 0, n2 = 0, n3 = 0;
             triangulation->Triangle(index).Get(n1, n2, n3);
@@ -183,11 +347,20 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
                 document.vertices.push_back(static_cast<float>(normal.X()));
                 document.vertices.push_back(static_cast<float>(normal.Y()));
                 document.vertices.push_back(static_cast<float>(normal.Z()));
+                document.vertexColors.push_back(red);
+                document.vertexColors.push_back(green);
+                document.vertexColors.push_back(blue);
             }
             document.indices.push_back(base);
             document.indices.push_back(base + 1);
             document.indices.push_back(base + 2);
             document.triangleFaceIndices.push_back(faceIndex);
+            int componentId = -1;
+            if (faceToSolids.Contains(face)) {
+                const TopTools_ListOfShape& owners = faceToSolids.FindFromKey(face);
+                if (owners.Extent() > 0) componentId = solidMap.FindIndex(owners.First()) - 1;
+            }
+            document.triangleComponentIndices.push_back(componentId);
             ++document.triangleCount;
         }
     }
@@ -234,11 +407,15 @@ void appendDemoTriangle(
         document.vertices.push_back(static_cast<float>(normal[0]));
         document.vertices.push_back(static_cast<float>(normal[1]));
         document.vertices.push_back(static_cast<float>(normal[2]));
+        document.vertexColors.push_back(0.55f);
+        document.vertexColors.push_back(0.68f);
+        document.vertexColors.push_back(0.82f);
     }
     document.indices.push_back(base);
     document.indices.push_back(base + 1);
     document.indices.push_back(base + 2);
     document.triangleFaceIndices.push_back(faceIndex);
+    document.triangleComponentIndices.push_back(0);
     ++document.triangleCount;
 }
 
@@ -267,6 +444,7 @@ std::string loadDemoBox(CadDocument& document) {
     document.bounds[4] = 50.0;
     document.bounds[5] = 20.0;
     document.faceCount = 6;
+    document.componentCount = 1;
     document.loaded = document.triangleCount == 12;
 
     if (!document.loaded) {
@@ -594,6 +772,16 @@ Java_com_srccad_mobile_NativeCadEngine_nativeGetVertices(JNIEnv* env, jobject, j
         env->SetFloatArrayRegion(result, 0, static_cast<jsize>(document->vertices.size()), document->vertices.data());
     return result;
 }
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_srccad_mobile_NativeCadEngine_nativeGetVertexColors(JNIEnv* env, jobject, jlong handle) {
+    CadDocument* document = fromHandle(handle);
+    if (document == nullptr || document->vertexColors.empty()) return env->NewFloatArray(0);
+    jfloatArray result = env->NewFloatArray(static_cast<jsize>(document->vertexColors.size()));
+    if (result != nullptr) env->SetFloatArrayRegion(result, 0,
+        static_cast<jsize>(document->vertexColors.size()), document->vertexColors.data());
+    return result;
+}
+
 extern "C" JNIEXPORT jintArray JNICALL
 Java_com_srccad_mobile_NativeCadEngine_nativeGetIndices(JNIEnv* env, jobject, jlong handle) {
     CadDocument* document = fromHandle(handle);
@@ -603,6 +791,22 @@ Java_com_srccad_mobile_NativeCadEngine_nativeGetIndices(JNIEnv* env, jobject, jl
         env->SetIntArrayRegion(result, 0, static_cast<jsize>(document->indices.size()),
                                reinterpret_cast<const jint*>(document->indices.data()));
     return result;
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_srccad_mobile_NativeCadEngine_nativeGetTriangleComponentIndices(JNIEnv* env, jobject, jlong handle) {
+    CadDocument* document = fromHandle(handle);
+    if (document == nullptr || document->triangleComponentIndices.empty()) return env->NewIntArray(0);
+    jintArray result = env->NewIntArray(static_cast<jsize>(document->triangleComponentIndices.size()));
+    if (result != nullptr) env->SetIntArrayRegion(result, 0,
+        static_cast<jsize>(document->triangleComponentIndices.size()),
+        reinterpret_cast<const jint*>(document->triangleComponentIndices.data()));
+    return result;
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_com_srccad_mobile_NativeCadEngine_nativeGetComponentCount(JNIEnv*, jobject, jlong handle) {
+    CadDocument* document = fromHandle(handle);
+    return document == nullptr ? 0 : document->componentCount;
 }
 
 extern "C" JNIEXPORT jintArray JNICALL

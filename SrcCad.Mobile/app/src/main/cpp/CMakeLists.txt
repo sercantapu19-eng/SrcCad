@@ -127,8 +127,10 @@ if(SRCCAD_ENABLE_OCCT)
     if(NOT EXISTS "${SRCCAD_OCCT_INCLUDE_DIR}/STEPControl_Reader.hxx")
         set(SRCCAD_OCCT_INCLUDE_DIR "${SRCCAD_OCCT_ROOT}/include")
     endif()
-    if(NOT EXISTS "${SRCCAD_OCCT_INCLUDE_DIR}/STEPControl_Reader.hxx")
-        message(FATAL_ERROR "Could not find STEPControl_Reader.hxx under ${SRCCAD_OCCT_ROOT}/include")
+    if(NOT EXISTS "${SRCCAD_OCCT_INCLUDE_DIR}/STEPControl_Reader.hxx" OR
+       NOT EXISTS "${SRCCAD_OCCT_INCLUDE_DIR}/STEPCAFControl_Reader.hxx" OR
+       NOT EXISTS "${SRCCAD_OCCT_INCLUDE_DIR}/XCAFDoc_ColorTool.hxx")
+        message(FATAL_ERROR "OCCT install must include STEPControl_Reader.hxx, STEPCAFControl_Reader.hxx and XCAFDoc_ColorTool.hxx for color-preserving STEP import")
     endif()
     file(GLOB SRCCAD_OCCT_SHARED_LIBS CONFIGURE_DEPENDS
         "${SRCCAD_OCCT_ROOT}/lib/libTK*.so"
