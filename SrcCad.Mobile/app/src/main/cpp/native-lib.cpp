@@ -54,6 +54,7 @@
 #include <XCAFApp_Application.hxx>
 #include <TDocStd_Document.hxx>
 #include <TCollection_ExtendedString.hxx>
+#include <TDF_ChildIterator.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 #include <XCAFDoc_ColorTool.hxx>
@@ -121,6 +122,8 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
     TopoDS_Shape shape;
     Handle(XCAFDoc_ColorTool) colorTool;
     NCollection_IndexedDataMap<TopoDS_Shape, XCAFPrs_Style, TopTools_ShapeMapHasher> presentationStyles;
+    struct LabelShapeColor { TopoDS_Shape shape; Quantity_ColorRGBA color; };
+    std::vector<LabelShapeColor> labelShapeColors;
     if (format == "brep") {
         BRep_Builder builder;
         if (!BRepTools::Read(shape, path.c_str(), builder) || shape.IsNull())
@@ -169,12 +172,28 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
         shapeTool->GetFreeShapes(freeShapes);
         if (freeShapes.IsEmpty()) return loadError("STEP dosyasında kök parça veya montaj bulunamadı.");
 
-        // Collect XDE presentation styles from labels, component instances and
-        // sub-shapes. Colors in many STEP assemblies are attached to component
-        // labels rather than directly to the resulting TopoDS_Face.
+        // Collect both resolved presentation styles and the original XCAF
+        // label-to-shape color assignments. The latter is a reliable fallback
+        // for STEP files whose STYLED_ITEM targets a MANIFOLD_SOLID_BREP label.
         for (Standard_Integer i = 1; i <= freeShapes.Length(); ++i) {
-            XCAFPrs::CollectStyleSettings(
-                freeShapes.Value(i), TopLoc_Location(), presentationStyles);
+            const TDF_Label rootLabel = freeShapes.Value(i);
+            XCAFPrs::CollectStyleSettings(rootLabel, TopLoc_Location(), presentationStyles);
+            std::vector<TDF_Label> pendingLabels;
+            pendingLabels.push_back(rootLabel);
+            for (std::size_t labelIndex = 0; labelIndex < pendingLabels.size(); ++labelIndex) {
+                const TDF_Label currentLabel = pendingLabels[labelIndex];
+                const TopoDS_Shape labelShape = shapeTool->GetShape(currentLabel);
+                if (!labelShape.IsNull()) {
+                    Quantity_ColorRGBA labelColor;
+                    if (XCAFDoc_ColorTool::GetColor(currentLabel, XCAFDoc_ColorSurf, labelColor) ||
+                        XCAFDoc_ColorTool::GetColor(currentLabel, XCAFDoc_ColorGen, labelColor)) {
+                        labelShapeColors.push_back({labelShape, labelColor});
+                    }
+                }
+                for (TDF_ChildIterator child(currentLabel); child.More(); child.Next()) {
+                    pendingLabels.push_back(child.Value());
+                }
+            }
         }
 
         BRep_Builder compoundBuilder;
@@ -244,13 +263,37 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
             faceColor = style.GetColorSurfRGBA();
             return true;
         };
-        auto applyXcafColor = [&](const TopoDS_Shape& candidate) -> bool {
-            if (colorTool.IsNull()) return false;
-            Quantity_ColorRGBA importedColor;
-            if (!colorTool->GetColor(candidate, XCAFDoc_ColorSurf, importedColor) &&
-                !colorTool->GetColor(candidate, XCAFDoc_ColorGen, importedColor)) return false;
-            faceColor = importedColor;
+        auto applyLabelColor = [&](const TopoDS_Shape& candidate) -> bool {
+            // First require an exact TShape + Location match so differently
+            // colored instances of the same part remain independently styled.
+            for (const LabelShapeColor& entry : labelShapeColors) {
+                if (entry.shape.IsSame(candidate)) {
+                    faceColor = entry.color;
+                    return true;
+                }
+            }
+            // A partner-only fallback is safe only when the underlying part
+            // has one unambiguous label color in this imported assembly.
+            const LabelShapeColor* partnerMatch = nullptr;
+            for (const LabelShapeColor& entry : labelShapeColors) {
+                if (!entry.shape.IsPartner(candidate)) continue;
+                if (partnerMatch != nullptr) return false;
+                partnerMatch = &entry;
+            }
+            if (partnerMatch == nullptr) return false;
+            faceColor = partnerMatch->color;
             return true;
+        };
+        auto applyXcafColor = [&](const TopoDS_Shape& candidate) -> bool {
+            if (!colorTool.IsNull()) {
+                Quantity_ColorRGBA importedColor;
+                if (colorTool->GetColor(candidate, XCAFDoc_ColorSurf, importedColor) ||
+                    colorTool->GetColor(candidate, XCAFDoc_ColorGen, importedColor)) {
+                    faceColor = importedColor;
+                    return true;
+                }
+            }
+            return applyLabelColor(candidate);
         };
 
         // Explicit face styling always wins.
