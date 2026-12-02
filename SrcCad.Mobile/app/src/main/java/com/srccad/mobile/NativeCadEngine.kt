@@ -18,6 +18,9 @@ object NativeCadEngine {
     /** Per-vertex RGB values (3 floats per mesh vertex), empty when the source has no color metadata. */
     external fun nativeGetVertexColors(handle: Long): FloatArray
     external fun nativeGetTriangleFaceIndices(handle: Long): IntArray
+    /** Solid/component ID for each triangle; -1 means unassigned. */
+    external fun nativeGetTriangleComponentIndices(handle: Long): IntArray
+    external fun nativeGetComponentCount(handle: Long): Int
     /** xmin, ymin, zmin, xmax, ymax, zmax. */
     external fun nativeGetBounds(handle: Long): DoubleArray
     /** Cast a model-space ray and classify the hit B-rep edge/face.
