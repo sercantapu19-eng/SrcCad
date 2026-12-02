@@ -40,6 +40,7 @@
 #include <TopExp_Explorer.hxx>
 #include <TopExp.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
@@ -72,6 +73,8 @@ struct CadDocument {
     int faceCount = 0;
     int triangleCount = 0;
     std::vector<std::int32_t> triangleFaceIndices;
+    std::vector<std::int32_t> triangleComponentIndices;
+    int componentCount = 0;
     std::vector<float> vertexColors;   // r,g,b per vertex; empty means renderer default
     bool loaded = false;
 #if defined(SRCCAD_WITH_OCCT)
@@ -82,6 +85,8 @@ struct CadDocument {
         vertices.clear(); indices.clear(); vertexColors.clear();
         faceCount = 0; triangleCount = 0; loaded = false;
         triangleFaceIndices.clear();
+        triangleComponentIndices.clear();
+        componentCount = 0;
 #if defined(SRCCAD_WITH_OCCT)
         faces.clear();
 #endif
@@ -223,6 +228,9 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
 
     TopTools_IndexedDataMapOfShapeListOfShape faceToSolids;
     TopExp::MapShapesAndAncestors(shape, TopAbs_FACE, TopAbs_SOLID, faceToSolids);
+    TopTools_IndexedMapOfShape solidMap;
+    TopExp::MapShapes(shape, TopAbs_SOLID, solidMap);
+    document.componentCount = solidMap.Extent();
     Quantity_ColorRGBA rootColor(Quantity_Color(0.55, 0.68, 0.82, Quantity_TOC_RGB));
     // Root/assembly styles are also stored in the XCAF presentation map.
     // Resolve them before the legacy shape-based color-tool fallback.
@@ -347,6 +355,12 @@ std::string loadStep(CadDocument& document, const std::string& path, const std::
             document.indices.push_back(base + 1);
             document.indices.push_back(base + 2);
             document.triangleFaceIndices.push_back(faceIndex);
+            int componentId = -1;
+            if (faceToSolids.Contains(face)) {
+                const TopTools_ListOfShape& owners = faceToSolids.FindFromKey(face);
+                if (owners.Extent() > 0) componentId = solidMap.FindIndex(owners.First()) - 1;
+            }
+            document.triangleComponentIndices.push_back(componentId);
             ++document.triangleCount;
         }
     }
@@ -401,6 +415,7 @@ void appendDemoTriangle(
     document.indices.push_back(base + 1);
     document.indices.push_back(base + 2);
     document.triangleFaceIndices.push_back(faceIndex);
+    document.triangleComponentIndices.push_back(0);
     ++document.triangleCount;
 }
 
@@ -429,6 +444,7 @@ std::string loadDemoBox(CadDocument& document) {
     document.bounds[4] = 50.0;
     document.bounds[5] = 20.0;
     document.faceCount = 6;
+    document.componentCount = 1;
     document.loaded = document.triangleCount == 12;
 
     if (!document.loaded) {
@@ -775,6 +791,22 @@ Java_com_srccad_mobile_NativeCadEngine_nativeGetIndices(JNIEnv* env, jobject, jl
         env->SetIntArrayRegion(result, 0, static_cast<jsize>(document->indices.size()),
                                reinterpret_cast<const jint*>(document->indices.data()));
     return result;
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_srccad_mobile_NativeCadEngine_nativeGetTriangleComponentIndices(JNIEnv* env, jobject, jlong handle) {
+    CadDocument* document = fromHandle(handle);
+    if (document == nullptr || document->triangleComponentIndices.empty()) return env->NewIntArray(0);
+    jintArray result = env->NewIntArray(static_cast<jsize>(document->triangleComponentIndices.size()));
+    if (result != nullptr) env->SetIntArrayRegion(result, 0,
+        static_cast<jsize>(document->triangleComponentIndices.size()),
+        reinterpret_cast<const jint*>(document->triangleComponentIndices.data()));
+    return result;
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_com_srccad_mobile_NativeCadEngine_nativeGetComponentCount(JNIEnv*, jobject, jlong handle) {
+    CadDocument* document = fromHandle(handle);
+    return document == nullptr ? 0 : document->componentCount;
 }
 
 extern "C" JNIEXPORT jintArray JNICALL
