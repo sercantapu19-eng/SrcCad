@@ -36,8 +36,12 @@ class CadGlSurfaceView(context: Context) : GLSurfaceView(context) {
         renderMode = RENDERMODE_WHEN_DIRTY
     }
 
-    fun submitMesh(vertices: FloatArray, indices: IntArray, bounds: DoubleArray, triangleFaceIds: IntArray, vertexColors: FloatArray = FloatArray(0)) {
-        queueEvent { cadRenderer.setMesh(vertices, indices, bounds, triangleFaceIds, vertexColors); requestRender() }
+    fun submitMesh(vertices: FloatArray, indices: IntArray, bounds: DoubleArray, triangleFaceIds: IntArray, vertexColors: FloatArray = FloatArray(0), triangleComponentIds: IntArray = IntArray(0)) {
+        queueEvent { cadRenderer.setMesh(vertices, indices, bounds, triangleFaceIds, vertexColors, triangleComponentIds); requestRender() }
+    }
+
+    fun setHiddenComponents(hiddenIds: Set<Int>) {
+        queueEvent { cadRenderer.setHiddenComponents(hiddenIds); requestRender() }
     }
 
     fun highlightFaces(faceIds: IntArray) {
@@ -161,6 +165,9 @@ private class CadGlRenderer(private val density: Float) : GLSurfaceView.Renderer
     private var vertexBuffer: FloatBuffer? = null
     private var indexBuffer: IntBuffer? = null
     private var indexCount = 0
+    private var sourceIndices = IntArray(0)
+    private var triangleComponentIds = IntArray(0)
+    private var hiddenComponentIds = emptySet<Int>()
     private var triangleFaceIds = IntArray(0)
     private var selectedFaceIds = IntArray(0)
     private var highlightIndexBufferId = 0
@@ -377,16 +384,17 @@ private class CadGlRenderer(private val density: Float) : GLSurfaceView.Renderer
         return floatArrayOf(ox, oy, oz, dx / length, dy / length, dz / length, edgeTolerance)
     }
 
-    fun setMesh(vertices: FloatArray, indices: IntArray, bounds: DoubleArray, faceIds: IntArray, colors: FloatArray) {
+    fun setMesh(vertices: FloatArray, indices: IntArray, bounds: DoubleArray, faceIds: IntArray, colors: FloatArray, componentIds: IntArray) {
         if (vertices.size < 18 || vertices.size % 6 != 0 || indices.isEmpty() || bounds.size != 6) {
             clearMesh()
             return
         }
         vertexBuffer = ByteBuffer.allocateDirect(vertices.size * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(vertices); position(0) }
-        indexBuffer = ByteBuffer.allocateDirect(indices.size * 4)
-            .order(ByteOrder.nativeOrder()).asIntBuffer().apply { put(indices); position(0) }
-        indexCount = indices.size
+        sourceIndices = indices.copyOf()
+        triangleComponentIds = componentIds.copyOf()
+        hiddenComponentIds = emptySet()
+        rebuildVisibleIndices()
         colorBuffer = if (colors.size == (vertices.size / 6) * 3) {
             ByteBuffer.allocateDirect(colors.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(colors); position(0) }
         } else null
@@ -396,7 +404,7 @@ private class CadGlRenderer(private val density: Float) : GLSurfaceView.Renderer
         edgeVertexCount = 0
         edgeRanges = emptyList()
         meshUploaded = false
-        buildVisibleModelEdges(vertices, indices)
+        buildVisibleModelEdges(vertices, visibleIndices())
         centerX = ((bounds[0] + bounds[3]) * 0.5).toFloat()
         centerY = ((bounds[1] + bounds[4]) * 0.5).toFloat()
         centerZ = ((bounds[2] + bounds[5]) * 0.5).toFloat()
@@ -406,6 +414,33 @@ private class CadGlRenderer(private val density: Float) : GLSurfaceView.Renderer
         )
         modelScale = if (extent > 1e-9f) 2.2f / extent else 1f
         resetCamera()
+    }
+
+    fun setHiddenComponents(hiddenIds: Set<Int>) {
+        hiddenComponentIds = hiddenIds.toSet()
+        rebuildVisibleIndices()
+        buildVisibleModelEdges(vertexBuffer?.let { buffer ->
+            val copy = FloatArray(buffer.capacity()); buffer.position(0); buffer.get(copy); buffer.position(0); copy
+        } ?: FloatArray(0), visibleIndices())
+        meshUploaded = false
+    }
+
+    private fun visibleIndices(): IntArray {
+        if (sourceIndices.isEmpty() || triangleComponentIds.size * 3 != sourceIndices.size || hiddenComponentIds.isEmpty()) return sourceIndices
+        val out = ArrayList<Int>(sourceIndices.size)
+        for (triangle in triangleComponentIds.indices) {
+            if (triangleComponentIds[triangle] in hiddenComponentIds) continue
+            val base = triangle * 3
+            out.add(sourceIndices[base]); out.add(sourceIndices[base + 1]); out.add(sourceIndices[base + 2])
+        }
+        return out.toIntArray()
+    }
+
+    private fun rebuildVisibleIndices() {
+        val visible = visibleIndices()
+        indexCount = visible.size
+        indexBuffer = ByteBuffer.allocateDirect(visible.size * 4)
+            .order(ByteOrder.nativeOrder()).asIntBuffer().apply { put(visible); position(0) }
     }
 
     // Build a clean CAD edge overlay from the tessellated surface mesh.
